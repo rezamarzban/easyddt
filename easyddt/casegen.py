@@ -350,7 +350,7 @@ def generate(p, pm, outdir, force=False):
             t_end = p.end_time
         write_text(os.path.join(cdir, "system", "controlDict"),
                    control_dict(p, solver, t0, t_end, initial_dt(pm, solver)))
-        tname = _timename(t0) if t0 else "0"
+        tname = _timename(t0)    # fixed 9-decimal format also for t = 0 (timeFormat fixed)
         write_initial_fields(os.path.join(cdir, tname), tname, pm, solver, p,
                              kernel, unburnt, burnt)
         report.append("%s: 0 .. %g s, start directory '%s'"

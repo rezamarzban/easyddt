@@ -50,6 +50,23 @@ Optional: `scale` (1), `phi` or `x_H2` (default stoichiometric), `solver` ("both
 The file is parsed, not executed: only literals, arithmetic, `dict(...)` and
 `_private` helper variables are allowed.
 
+## Run with the ddtfoam container (podman)
+Generate the case with Python 3 (or 2.7), run the solvers inside the image:
+
+```
+podman pull ghcr.io/rezamarzban/ddtfoam:latest
+mkdir -p $HOME/work && cd $HOME/work
+git clone https://github.com/rezamarzban/easyddt
+mkdir mycase && cp easyddt/examples/channel2d/* mycase/
+python3 easyddt/bin/easyddt mycase --info      # check the mesh only
+python3 easyddt/bin/easyddt mycase             # writes mycase/foam/
+
+podman run -it --rm -v $HOME/work:/work ghcr.io/rezamarzban/ddtfoam:latest
+cd /work/mycase/foam && ./Allrun               # logs: pddtFoam/log.pddtFoam, ddtFoam/log.ddtFoam
+```
+Regenerate with `rm -rf mycase/foam` first; do not rename time directories by hand. For ParaView run
+`foamToVTK` in `foam/ddtFoam`.
+
 ## Mixtures
 The supported family is **H2-air at any composition**: give `phi` (equivalence ratio, about 0.03-3.3) or
 `x_H2` (H2 mole fraction, 0.01-0.60), with p 1e4-1e7 Pa and T 250-1590 K. These limits come from the

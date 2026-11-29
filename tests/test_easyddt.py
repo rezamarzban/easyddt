@@ -296,7 +296,7 @@ class TestEndToEnd(TmpDirTest):
         out = self.path("foam")
         for f in ("Allrun", "Allclean"):
             self.assertTrue(os.access(os.path.join(out, f), os.X_OK))
-        for solver, t in (("pddtFoam", "0"), ("ddtFoam", "0.000670000")):
+        for solver, t in (("pddtFoam", "0.000000000"), ("ddtFoam", "0.000670000")):
             c = os.path.join(out, solver)
             for f in ("points", "faces", "owner", "neighbour", "boundary"):
                 self.assertTrue(os.path.isfile(os.path.join(c, "constant", "polyMesh", f)))
@@ -320,15 +320,15 @@ class TestEndToEnd(TmpDirTest):
         self.assertIn("endTime             0.001;", cd)
         self.assertIn("writeInterval       1e-05;", cd)
         # nonuniform kernel in c
-        c = _read(os.path.join(out, "pddtFoam", "0", "c"))
+        c = _read(os.path.join(out, "pddtFoam", "0.000000000", "c"))
         self.assertIn("nonuniform List<scalar> 320", c)
         n_one = [ln for ln in c.splitlines() if ln.strip() == "1"]
         self.assertTrue(10 <= len(n_one) <= 40)
         # solid wall and empty BCs
-        T = _read(os.path.join(out, "pddtFoam", "0", "T"))
+        T = _read(os.path.join(out, "pddtFoam", "0.000000000", "T"))
         self.assertIn("frontAndBack", T)
         self.assertIn("type empty;", T)
-        U = _read(os.path.join(out, "pddtFoam", "0", "U"))
+        U = _read(os.path.join(out, "pddtFoam", "0.000000000", "U"))
         self.assertIn("fixedValue; value uniform (0 0 0);", U)
         # shell scripts parse
         for f in ("Allrun", "Allclean"):
@@ -340,7 +340,7 @@ class TestEndToEnd(TmpDirTest):
         self.run_cli()
         out = self.path("foam")
         self.assertEqual(sorted(os.listdir(out)), ["Allclean", "Allrun", "ddtFoam"])
-        self.assertTrue(os.path.isdir(os.path.join(out, "ddtFoam", "0")))
+        self.assertTrue(os.path.isdir(os.path.join(out, "ddtFoam", "0.000000000")))
         self.assertNotIn("mapFields", _read(os.path.join(out, "Allrun")))
         shutil.rmtree(out)
         self.make_case("solver = 'pddtFoam'\n")
@@ -360,9 +360,9 @@ class TestEndToEnd(TmpDirTest):
     def test_composition_reaches_fields(self):
         self.make_case("x_H2 = 0.30\n")
         self.run_cli()
-        fh = open(os.path.join(self.path("foam"), "pddtFoam", "0", "fH")).read()
+        fh = open(os.path.join(self.path("foam"), "pddtFoam", "0.000000000", "fH")).read()
         self.assertIn("internalField   uniform 0.0290", fh)
-        h2 = open(os.path.join(self.path("foam"), "pddtFoam", "0", "H2")).read()
+        h2 = open(os.path.join(self.path("foam"), "pddtFoam", "0.000000000", "H2")).read()
         self.assertIn("0.0290", h2)
 
     def test_ignition_missed_cells_is_an_error(self):
