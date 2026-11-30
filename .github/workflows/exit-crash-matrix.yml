@@ -1,0 +1,144 @@
+name: exit-crash-matrix
+
+# One click, no typing: Actions -> exit-crash-matrix -> Run workflow.
+# Tests every combination relevant to the "pddtFoam aborts at exit" problem and writes ONE verdict table
+# (job summary + artifact "comparison"):
+#   architecture      x86_64 (GitHub x86 runner)  |  aarch64 (GitHub arm64 runner)
+#   OS / glibc        Ubuntu 12.04 (your Dockerfile, packaged openfoam211) | Ubuntu 16.04 (debug/Dockerfile.variant)
+#   optimisation      -O3 | -O2 | -O0 -g
+#   published images  ghcr.io/<owner>/ddtfoam:latest (slim) and :dev
+# Inside every image debug/container_tests.sh checks the hypotheses (duplicate library symbols, valgrind,
+# MALLOC_CHECK_) and rebuilds ddtFoam with candidate fixes (-Bsymbolic, stock library first) to see which removes the abort.
+# Builds take 1.5-3 h each and run in parallel; nothing is pushed anywhere.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "optional: comma list of ids to run (empty = all). ids: x86-u1204, x86-u1604-O3, x86-u1604-O2, x86-u1604-O0g, arm-u1604-O3, arm-u1604-O2, arm-u1604-O0g, arm-slim, arm-dev"
+        default: ""
+      run_fixes:
+        description: "rebuild ddtFoam with candidate fixes inside every image (adds ~30 min per image)"
+        type: boolean
+        default: true
+      valgrind_run:
+        description: "also run valgrind over the whole short pddtFoam case (slow)"
+        type: boolean
+        default: false
+      image_owner:
+        description: "owner of the published arm64 images (default: repository owner)"
+        default: ""
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+    steps:
+      - id: p
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          X, A = "ubuntu-latest", "ubuntu-24.04-arm"
+          V = "debug/Dockerfile.variant"
+          allv = [
+            dict(id="x86-u1204",     runner=X, kind="build", dockerfile="debug/Dockerfile.ubuntu1204", args=""),
+            dict(id="x86-u1604-O3",  runner=X, kind="build", dockerfile=V, args="DO_STRIP=0"),
+            dict(id="x86-u1604-O2",  runner=X, kind="build", dockerfile=V, args="DO_STRIP=0\nOPT_LEVEL=-O2"),
+            dict(id="x86-u1604-O0g", runner=X, kind="build", dockerfile=V, args="DO_STRIP=0\nOPT_LEVEL=-O0 -g"),
+            dict(id="arm-u1604-O3",  runner=A, kind="build", dockerfile=V, args="DO_STRIP=0"),
+            dict(id="arm-u1604-O2",  runner=A, kind="build", dockerfile=V, args="DO_STRIP=0\nOPT_LEVEL=-O2"),
+            dict(id="arm-u1604-O0g", runner=A, kind="build", dockerfile=V, args="DO_STRIP=0\nOPT_LEVEL=-O0 -g"),
+            dict(id="arm-slim",      runner=A, kind="pull",  dockerfile="", args="latest"),
+            dict(id="arm-dev",       runner=A, kind="pull",  dockerfile="", args="dev"),
+          ]
+          only = [x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()]
+          sel = [v for v in allv if not only or v["id"] in only]
+          unknown = [o for o in only if o not in [v["id"] for v in allv]]
+          if unknown or not sel:
+              raise SystemExit("unknown ids: %s" % unknown)
+          print("matrix=" + json.dumps(sel))
+          PY
+
+  test:
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    env:
+      OWNER_IN: ${{ inputs.image_owner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space (x86 runner)
+        if: matrix.runner == 'ubuntu-latest'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Generate the debug case with easyddt
+        run: |
+          python3 bin/easyddt debug/case
+          ls debug/case/foam
+
+      - name: Prepare image
+        env:
+          KIND: ${{ matrix.kind }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          BUILD_ARGS: ${{ matrix.args }}
+          IMG_ID: ${{ matrix.id }}
+        run: |
+          if [ "$KIND" = "pull" ]; then
+            OWNER="${OWNER_IN:-$GITHUB_REPOSITORY_OWNER}"; OWNER="${OWNER,,}"
+            IMG="ghcr.io/$OWNER/ddtfoam:$BUILD_ARGS"
+            docker pull "$IMG"
+          else
+            ARGS=()
+            while IFS= read -r line; do [ -n "$line" ] && ARGS+=(--build-arg "$line"); done <<< "$BUILD_ARGS"
+            IMG="debug-image:$IMG_ID"
+            docker build -f "$DOCKERFILE" "${ARGS[@]}" -t "$IMG" debug
+          fi
+          echo "IMG=$IMG" >> "$GITHUB_ENV"
+          docker images
+
+      - name: Run the tests inside the container
+        run: |
+          mkdir -p debug/out
+          docker run --rm --user 0 --entrypoint bash \
+            -e VALGRIND_RUN=${{ inputs.valgrind_run && '1' || '0' }} \
+            -e RUN_FIXES=${{ inputs.run_fixes && '1' || '0' }} \
+            -v "$PWD/debug/case/foam:/case:ro" \
+            -v "$PWD/debug:/debug:ro" \
+            -v "$PWD/debug/out:/out" \
+            "$IMG" /debug/container_tests.sh /case /out
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debug-${{ matrix.id }}
+          path: debug/out
+          retention-days: 30
+
+  compare:
+    needs: test
+    if: always() && needs.test.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: debug-*
+          path: artifacts
+      - name: Compare everything
+        run: |
+          python3 debug/compare.py artifacts --md comparison.md
+          cat comparison.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparison
+          path: comparison.md

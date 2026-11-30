@@ -1,0 +1,27 @@
+# x86-64 reference image: Ubuntu 12.04 + the packaged OpenFOAM 2.1.1 (/opt/openfoam211) + ddtFoam built from source.
+# The first part is the Dockerfile that is known to work for OpenFOAM itself; the ddtFoam build is added at the end.
+# Used only by .github/workflows/exit-crash-matrix.yml.
+FROM ubuntu:12.04
+
+# Use the archived repository
+RUN sed -i 's/http:\/\/archive.ubuntu.com/http:\/\/old-releases.ubuntu.com/' /etc/apt/sources.list
+RUN apt-get update
+RUN apt-get install -y wget
+RUN sh -c "wget -O - http://dl.openfoam.org/gpg.key | apt-key add -"
+RUN sh -c "echo deb http://dl.openfoam.org/ubuntu precise main > /etc/apt/sources.list.d/openfoam.list"
+RUN apt-get update
+RUN apt-get install -y openfoam211
+
+# build tools + diagnostics for ddtFoam
+RUN apt-get install -y build-essential git ca-certificates binutils gdb valgrind flex bison zlib1g-dev
+
+ENV USER=root
+RUN bash -c "source /opt/openfoam211/etc/bashrc \
+    && mkdir -p \$WM_PROJECT_USER_DIR && cd \$WM_PROJECT_USER_DIR \
+    && git clone --depth 1 https://git.code.sf.net/p/ddtfoam/code ddtfoam-code \
+    && cd ddtfoam-code && (./Allwmake > /opt/ddtfoam-build.log 2>&1; tail -30 /opt/ddtfoam-build.log; \
+         ls \$FOAM_USER_APPBIN | grep -q pddtFoam || (echo DDTFOAM BUILD FAILED; exit 1))"
+
+# every interactive shell has the OpenFOAM environment
+RUN echo "source /opt/openfoam211/etc/bashrc" >> /etc/bash.bashrc
+CMD ["/bin/bash"]

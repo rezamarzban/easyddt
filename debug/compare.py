@@ -98,6 +98,95 @@ def rel_diff(a, b):
     return max(abs(x - y) / max(abs(x), abs(y), 1e-30) for x, y in zip(a, b))
 
 
+def glibc_of(path):
+    m = re.search(r"^ldd .*?(\d+\.\d+)\s*$", read(os.path.join(path, "sysinfo.log")), re.M)
+    return m.group(1) if m else "?"
+
+
+def dup_count(path):
+    return sum(int(x) for x in re.findall(r"defined in BOTH=(\d+)", read(os.path.join(path, "dup_symbols.txt"))))
+
+
+def valgrind_errors(path, name="valgrind_help"):
+    t = read(os.path.join(path, name + ".log"))
+    m = re.search(r"ERROR SUMMARY:\s*(\d+) errors", t)
+    return int(m.group(1)) if m else None
+
+
+def progress(path, name):
+    x = last_floats(read(os.path.join(path, name + ".log")), r"Combustion progress\s*=\s*" + NUM + "%")
+    return x[0] if x else None
+
+
+def diagnosis(variants):
+    names = list(variants)
+    data = {v: results(variants[v])[0] for v in names}
+    md = ["## Diagnosis (does the exit-time heap corruption come from duplicated OpenFOAM libraries?)", "",
+          "| variant | arch | glibc | symbols defined in stock AND my* libs | valgrind errors (`-help`) | "
+          "`~word` double destruction | `-help` exit | `-help` MALLOC_CHECK_=0 | "
+          "short run exit |", "|---|---|---|---|---|---|---|---|---|"]
+    facts = {}
+    for v in names:
+        d, path = data[v], variants[v]
+        vg = valgrind_errors(path)
+        word = "~word" in read(os.path.join(path, "valgrind_help.log"))
+        row = dict(arch=arch_of(path), glibc=glibc_of(path), dup=dup_count(path), vg=vg, word=word,
+                   rc=d.get("help_pddtFoam", {}).get("rc", "-"), rc0=d.get("help_malloc_check0", {}).get("rc", "-"),
+                   run=d.get("pddtFoam_run", {}).get("rc", "-"))
+        facts[v] = row
+        md.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            v, row["arch"], row["glibc"], row["dup"], "-" if vg is None else vg, "yes" if word else "no",
+            row["rc"], row["rc0"], row["run"]))
+
+    fixes = sorted(set(re.match(r"fix_(.+?)_(?:build|help|valgrind|run)$", t).group(1)
+                       for v in names for t in data[v] if re.match(r"fix_.+_(?:build|help|valgrind|run)$", t)))
+    if fixes:
+        md += ["", "### Candidate fixes (rebuilt from source inside each image)", "",
+               "| variant | fix | build | `-help` exit | valgrind errors | short run exit/End | progress vs unfixed run |",
+               "|---|---|---|---|---|---|---|"]
+        for v in names:
+            for f in fixes:
+                if "fix_%s_build" % f not in data[v]:
+                    continue
+                g = lambda t: data[v].get("fix_%s_%s" % (f, t), {})
+                run = g("run")
+                p_fix, p_ref = progress(variants[v], "fix_%s_run" % f), progress(variants[v], "pddtFoam_run")
+                same = "-" if p_fix is None or p_ref is None else ("same" if abs(p_fix - p_ref) <= 1e-6 * max(abs(p_ref), 1e-30) else "%.6g vs %.6g" % (p_fix, p_ref))
+                md.append("| %s | %s | %s | %s | %s | %s | %s |" % (
+                    v, f, g("build").get("rc", "-"), g("help").get("rc", "-"),
+                    valgrind_errors(variants[v], "fix_%s_valgrind" % f) if "fix_%s_valgrind" % f in data[v] else "-",
+                    "%s/%s" % (run.get("rc", "-"), run.get("end", "-")) if run else "-", same))
+
+    md += ["", "### Verdict (automatic, read with care)", ""]
+    bad = [v for v, r in facts.items() if r["rc"] not in ("0", "-")]
+    good = [v for v, r in facts.items() if r["rc"] == "0"]
+    withdup = [v for v, r in facts.items() if r["dup"] > 0]
+    word_x86 = [v for v, r in facts.items() if r["word"] and r["arch"] == "x86_64"]
+    if withdup:
+        md.append("* Symbols are defined in both the stock and the ddtFoam copies of the thermo libraries in: %s "
+                  "(hypothesis precondition holds)." % ", ".join(withdup))
+    if word_x86 and good:
+        md.append("* valgrind sees the same `Foam::word::~word()` double destruction on x86_64 in %s, "
+                  "even where the exit code is 0 (%s): the bug is in ddtFoam's library layout, and old glibc only "
+                  "hides it." % (", ".join(word_x86), ", ".join(g for g in good if g in word_x86) or "none"))
+    elif bad and good and not word_x86:
+        md.append("* Crashes only on: %s; clean on: %s, and valgrind is clean on x86_64 -> look at platform/compiler "
+                  "(see the differences below)." % (", ".join(bad), ", ".join(good)))
+    relaxed = [v for v, r in facts.items() if r["rc"] not in ("0", "-") and r["rc0"] == "0"]
+    if relaxed:
+        md.append("* With MALLOC_CHECK_=0 the exit code becomes 0 in: %s (glibc's heap check is what aborts)."
+                  % ", ".join(relaxed))
+    ok_fix = sorted(set((f) for v in names for f in fixes
+                        if data[v].get("fix_%s_help" % f, {}).get("rc") == "0"
+                        and data[v].get("fix_%s_run" % f, {}).get("rc") == "0"))
+    if ok_fix:
+        md.append("* Fixes that remove the abort (help and run exit 0): %s. Check the `progress` column - it must "
+                  "say `same`." % ", ".join(ok_fix))
+    elif fixes:
+        md.append("* No candidate fix removed the abort; see the fix build logs and valgrind output.")
+    return md + [""]
+
+
 def report(variants):
     names = list(variants)
     data = {v: results(variants[v]) for v in names}
@@ -106,8 +195,9 @@ def report(variants):
         for t in data[v][1]:
             if t not in tests:
                 tests.append(t)
-    md = ["# easyddt debug comparison", "",
-          "Cell = exit code / whether the log reached `End`. Exit 134 = abort (SIGABRT).", ""]
+    md = ["# easyddt debug comparison", ""]
+    md += diagnosis(variants)
+    md += ["Cell = exit code / whether the log reached `End`. Exit 134 = abort (SIGABRT).", ""]
     archs = {v: arch_of(variants[v]) for v in names}
     md.append("| test | " + " | ".join("%s (%s)" % (v, archs[v]) for v in names) + " | |")
     md.append("|---|" + "---|" * (len(names) + 1))

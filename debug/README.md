@@ -1,3 +1,31 @@
+# One-click: `exit-crash-matrix` (use this first)
+
+GitHub -> **Actions** -> **exit-crash-matrix** -> **Run workflow** (leave everything as is). It runs, in parallel:
+
+| id | architecture | OS / glibc | optimisation |
+|---|---|---|---|
+| `x86-u1204` | x86_64 | Ubuntu 12.04 (your Dockerfile, packaged `openfoam211`, ddtFoam built on top) | packaged |
+| `x86-u1604-O3` / `-O2` / `-O0g` | x86_64 | Ubuntu 16.04, `debug/Dockerfile.variant` | -O3 / -O2 / -O0 -g |
+| `arm-u1604-O3` / `-O2` / `-O0g` | aarch64 | Ubuntu 16.04, same recipe | -O3 / -O2 / -O0 -g |
+| `arm-slim`, `arm-dev` | aarch64 | your published images (pulled) | as published |
+
+Inside each image `container_tests.sh` checks, besides the old tests:
+* `dup_symbols.txt`, `load_order.txt`, `bindings_basicThermo.txt` - are the same symbols defined by the stock
+  OpenFOAM libraries *and* the ddtFoam `libmy*` copies, and which one the dynamic linker binds?
+* `help_malloc_check0/1`, `run_malloc_check0` - does the exit code change when glibc's heap checks are relaxed?
+* `fix_<name>_*` - ddtFoam is rebuilt from source with candidate fixes (`bsymbolic`, `stockfirst`,
+  `bsymbolic_stockfirst`) and tested with `-help`, valgrind and a short run (physics must stay identical).
+
+The last job writes **one table** (job summary and artifact `comparison`) with an automatic verdict:
+x86 vs ARM, old vs new glibc, valgrind errors, which fix (if any) removes the abort. Use the input `only`
+(e.g. `x86-u1204,arm-slim`) for a quick partial run.
+
+Notes: the 12.04 image needs the third-party repository `dl.openfoam.org/ubuntu precise`; if it has disappeared the
+`x86-u1204` job fails at `apt-get install openfoam211` and the other jobs are unaffected. The fixes are untested ideas:
+a fix only counts if the exit code is 0 **and** the progress column says `same`.
+
+---
+
 # debug/ - find out why pddtFoam aborts on exit (and test the whole pipeline) automatically
 
 `pddtFoam` finishes its run (`End` in the log) but the process then aborts (glibc "corrupted size" /
