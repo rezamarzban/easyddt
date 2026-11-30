@@ -1,0 +1,22 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit tests (warnings are errors)
+        run: python -W error::ResourceWarning -m unittest discover -s tests
+      - name: Python 2.7 syntax guard
+        run: python tools/check_py27.py
+      - name: Generate the example case
+        run: |
+          cp -r examples/channel2d /tmp/ex
+          python bin/easyddt /tmp/ex

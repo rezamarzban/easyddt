@@ -4,3 +4,9 @@ foam/
 *.egg-info/
 build/
 dist/
+debug/out/
+debug/case/foam/
+artifacts/
+comparison.md
+__pycache__/
+*.pyc

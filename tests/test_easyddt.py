@@ -355,7 +355,31 @@ class TestEndToEnd(TmpDirTest):
         self.assertIn("inviscid        on;", _read(os.path.join(c, "constant", "additionalProperties")))
         self.assertIn("(0 -9.81 0)", _read(os.path.join(c, "constant", "g")))
         self.assertIn("numberOfSubdomains 4;", _read(os.path.join(c, "system", "decomposeParDict")))
-        self.assertIn("NPROCS=4", open(os.path.join(self.path("foam"), "Allrun")).read())
+        self.assertIn("NPROCS=4", _read(os.path.join(self.path("foam"), "Allrun")))
+
+    def test_allrun_tolerates_exit_abort_after_end(self):
+        """A solver that prints 'End' and then aborts (seen on aarch64) must not fail Allrun."""
+        import subprocess
+        out = self.path("foam")
+        os.makedirs(os.path.join(out, "pddtFoam"))
+        bindir = self.path("bin")
+        os.makedirs(bindir)
+        solvers = {"fakeEnd": 'echo "Time = 1"; echo; echo End; echo; exit 134',
+                   "fakeBad": 'echo "Time = 1"; echo "FOAM FATAL ERROR"; exit 134'}
+        results = {}
+        for name in sorted(solvers):
+            _write(os.path.join(bindir, name), "#!/bin/sh\n" + solvers[name] + "\n")
+            os.chmod(os.path.join(bindir, name), 0o755)
+            body = casegen.BODY_ONE % dict(solver="pddtFoam")
+            script = casegen.ALLRUN % dict(nprocs=1, body=body.replace(
+                "run_solver pddtFoam pddtFoam", "run_solver pddtFoam " + name))
+            _write(os.path.join(out, "Allrun"), script)
+            env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"])
+            with open(os.devnull, "w") as dn:
+                results[name] = subprocess.call(["bash", os.path.join(out, "Allrun")], env=env,
+                                                stdout=dn, stderr=subprocess.STDOUT)
+        self.assertEqual(results["fakeEnd"], 0)
+        self.assertNotEqual(results["fakeBad"], 0)
 
     def test_composition_reaches_fields(self):
         self.make_case("x_H2 = 0.30\n")

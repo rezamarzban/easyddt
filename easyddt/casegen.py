@@ -242,14 +242,22 @@ ALLRUN = """\
 cd "$(dirname "$0")" || exit 1
 NPROCS=%(nprocs)d
 
+finished() {   # did the solver reach the end of its run? (last log lines contain "End")
+    if tail -n 5 "$1" | grep -q '^End'; then
+        echo "easyddt: note: $1 ended normally but the process aborted on exit (ignored)"
+        return 0
+    fi
+    return 1
+}
+
 run_solver() {   # $1 = case directory, $2 = solver
     ( cd "$1" || exit 1
       if [ "$NPROCS" -gt 1 ]; then
           decomposePar -force > log.decomposePar 2>&1 || exit 1
-          mpirun -np "$NPROCS" "$2" -parallel > "log.$2" 2>&1 || exit 1
+          mpirun -np "$NPROCS" "$2" -parallel > "log.$2" 2>&1 || finished "log.$2" || exit 1
           reconstructPar -latestTime > log.reconstructPar 2>&1 || exit 1
       else
-          "$2" > "log.$2" 2>&1 || exit 1
+          "$2" > "log.$2" 2>&1 || finished "log.$2" || exit 1
       fi )
 }
 %(body)s

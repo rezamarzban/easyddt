@@ -1,0 +1,66 @@
+# Debug variant: OpenFOAM 2.1.x + ddtFoam for aarch64 in ONE image, with switchable build options.
+# Used only by .github/workflows/debug.yml (built on the runner, never pushed anywhere).
+#   OPT_LEVEL   optimisation flags      (default -O3, like the published images)
+#   EXTRA_FLAGS extra compiler flags    (e.g. -fsigned-char)
+#   DO_STRIP    1 = strip binaries (as the published images), 0 = keep symbols for backtraces
+FROM ubuntu:16.04
+
+ENV LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends --fix-missing \
+    build-essential binutils-dev flex bison zlib1g-dev gnuplot \
+    libreadline-dev libncurses5-dev libxt-dev libopenmpi-dev openmpi-bin \
+    libboost-system-dev libboost-thread-dev libgmp-dev libmpfr-dev \
+    gcc-4.7 g++-4.7 ca-certificates wget make cmake nano git unzip gdb valgrind \
+    && rm -rf /var/lib/apt/lists/*
+
+SHELL ["/bin/bash", "-c"]
+
+ARG WM_NCOMPPROCS=4
+ARG OPT_LEVEL=-O3
+ARG EXTRA_FLAGS=
+ARG DO_STRIP=1
+ENV WM_NCOMPPROCS=${WM_NCOMPPROCS} \
+    FOAM_INST_DIR=/opt/OpenFOAM \
+    WM_MPLIB=SYSTEMOPENMPI \
+    WM_COMPILER=Gcc47 \
+    USER=root
+
+RUN mkdir -p $FOAM_INST_DIR && cd $FOAM_INST_DIR \
+    && git clone --depth 1 https://github.com/OpenFOAM/OpenFOAM-2.1.x.git \
+    && git clone --depth 1 https://github.com/OpenFOAM/ThirdParty-2.1.x.git \
+    && cd OpenFOAM-2.1.x \
+    && sed -i 's/x86_64)/x86_64|aarch64)/' etc/config/settings.sh \
+    && sed -i "s/'-m64 -fPIC'/'-fPIC'/; s/'-m64'/''/" etc/config/settings.sh \
+    && grep -rl -- '-m64' wmake/rules/linux64Gcc47 | xargs sed -i 's/-m64//g' \
+    && sed -i 's/gcc/gcc-4.7/' wmake/rules/linux64Gcc47/c \
+    && sed -i 's/g++/g++-4.7/' wmake/rules/linux64Gcc47/c++ \
+    && sed -i "s/^c++OPT .*/c++OPT      = $OPT_LEVEL $EXTRA_FLAGS/" wmake/rules/linux64Gcc47/c++Opt \
+    && sed -i "s/^cOPT .*/cOPT        = $OPT_LEVEL $EXTRA_FLAGS/" wmake/rules/linux64Gcc47/cOpt \
+    && echo "export WM_CC='gcc-4.7'" >> etc/bashrc \
+    && echo "export WM_CXX='g++-4.7'" >> etc/bashrc \
+    && sed -i "s/WM_COMPILER=Gcc/WM_COMPILER=$WM_COMPILER/" etc/bashrc \
+    && sed -i "s/WM_MPLIB=OPENMPI/WM_MPLIB=$WM_MPLIB/" etc/bashrc \
+    && echo "source $FOAM_INST_DIR/OpenFOAM-2.1.x/etc/bashrc" >> /etc/bash.bashrc \
+    && echo "export FOAM_SIGFPE=" >> /etc/bash.bashrc \
+    && find src applications -name "*.L" -type f | xargs sed -i -e 's=\(YY\_FLEX\_SUBMINOR\_VERSION\)=YY_FLEX_MINOR_VERSION < 6 \&\& \1='
+
+SHELL ["/bin/bash", "--rcfile", "/etc/bash.bashrc", "-ci"]
+
+# OpenFOAM, then ddtFoam; objects removed in the same layer to keep the image (and the runner disk) small
+RUN cd $WM_PROJECT_DIR && (./Allwmake > /opt/build.log 2>&1; tail -30 /opt/build.log; \
+        test -f $FOAM_APPBIN/simpleFoam || (echo "OPENFOAM BUILD FAILED"; exit 1)) \
+    && mkdir -p $WM_PROJECT_USER_DIR && cd $WM_PROJECT_USER_DIR \
+    && git clone --depth 1 https://git.code.sf.net/p/ddtfoam/code ddtfoam-code \
+    && cd ddtfoam-code \
+    && (./Allwmake > /opt/ddtfoam-build.log 2>&1; tail -30 /opt/ddtfoam-build.log; \
+        ls $FOAM_USER_APPBIN 2>/dev/null | grep -q . || (echo "DDTFOAM BUILD FAILED"; exit 1)) \
+    && find $FOAM_INST_DIR $WM_PROJECT_USER_DIR -name .git -prune -exec rm -rf {} + \
+    && find $WM_PROJECT_DIR/src $WM_PROJECT_DIR/applications $WM_PROJECT_USER_DIR -type d -path "*/Make/$WM_OPTIONS" -prune -exec rm -rf {} + \
+    && rm -rf $WM_PROJECT_DIR/tutorials $WM_PROJECT_DIR/doc \
+    && if [ "$DO_STRIP" = "1" ]; then \
+         find $WM_PROJECT_DIR/platforms/$WM_OPTIONS $WM_PROJECT_USER_DIR/platforms -type f -exec strip --strip-unneeded {} + 2>/dev/null || true; \
+       fi
+
+SHELL ["/bin/sh", "-c"]
+CMD ["/bin/bash", "--rcfile", "/etc/bash.bashrc"]

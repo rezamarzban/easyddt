@@ -67,6 +67,14 @@ cd /work/mycase/foam && ./Allrun               # logs: pddtFoam/log.pddtFoam, dd
 Regenerate with `rm -rf mycase/foam` first; do not rename time directories by hand. For ParaView run
 `foamToVTK` in `foam/ddtFoam`.
 
+Known issue (aarch64 container): `pddtFoam`/`ddtFoam` may abort *after* printing `End` (a crash in a static
+destructor at process exit, inside the OpenFOAM libraries). `Allrun` treats a run as successful when the log
+ends with `End`, prints a note, and continues; a crash before `End` is still reported as a failure.
+
+## Debugging on GitHub Actions
+`.github/workflows/tests.yml` runs the unit tests on every push. `.github/workflows/debug-variants` (manual) runs the
+pipeline on several container images and compares the results automatically; see `debug/README.md`.
+
 ## Mixtures
 The supported family is **H2-air at any composition**: give `phi` (equivalence ratio, about 0.03-3.3) or
 `x_H2` (H2 mole fraction, 0.01-0.60), with p 1e4-1e7 Pa and T 250-1590 K. These limits come from the

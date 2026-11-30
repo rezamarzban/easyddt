@@ -1,0 +1,111 @@
+name: debug-variants
+
+# Run by hand: Actions -> debug-variants -> Run workflow.
+# For every chosen variant it prepares an image, generates the tiny debug case, runs
+# debug/container_tests.sh inside the container, uploads the raw results as an artifact, and a final
+# job compares all variants (summary on the run page + 'comparison' artifact).
+
+on:
+  workflow_dispatch:
+    inputs:
+      variants:
+        description: "comma list: slim, dev (published images) | base, nostrip, O2, signedchar, O0g (built here, 1.5-3 h each)"
+        default: "slim,dev"
+      valgrind_run:
+        description: "also run valgrind on the whole pddtFoam case (slow)"
+        type: boolean
+        default: false
+      image_owner:
+        description: "owner of the published images (default: repository owner)"
+        default: ""
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      variants: ${{ steps.p.outputs.variants }}
+    steps:
+      - id: p
+        env:
+          VARIANTS: ${{ inputs.variants }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          v = [x.strip() for x in os.environ["VARIANTS"].split(",") if x.strip()]
+          print("variants=" + json.dumps(v))
+          PY
+
+  test:
+    needs: plan
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJson(needs.plan.outputs.variants) }}
+    env:
+      VARIANT: ${{ matrix.variant }}
+      OWNER_IN: ${{ inputs.image_owner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate the debug case with easyddt
+        run: |
+          python3 bin/easyddt debug/case
+          ls debug/case/foam
+
+      - name: Prepare image
+        run: |
+          OWNER="${OWNER_IN:-$GITHUB_REPOSITORY_OWNER}"; OWNER="${OWNER,,}"
+          case "$VARIANT" in
+            slim)       docker pull "ghcr.io/$OWNER/ddtfoam:latest"; IMG="ghcr.io/$OWNER/ddtfoam:latest" ;;
+            dev)        docker pull "ghcr.io/$OWNER/ddtfoam:dev";    IMG="ghcr.io/$OWNER/ddtfoam:dev" ;;
+            base)       ARGS=(--build-arg DO_STRIP=1) ;;
+            nostrip)    ARGS=(--build-arg DO_STRIP=0) ;;
+            O2)         ARGS=(--build-arg DO_STRIP=0 --build-arg OPT_LEVEL=-O2) ;;
+            signedchar) ARGS=(--build-arg DO_STRIP=0 --build-arg EXTRA_FLAGS=-fsigned-char) ;;
+            O0g)        ARGS=(--build-arg DO_STRIP=0 "--build-arg=OPT_LEVEL=-O0 -g") ;;
+            *) echo "unknown variant: $VARIANT"; exit 1 ;;
+          esac
+          if [ -z "$IMG" ]; then
+            IMG="debug-variant:$VARIANT"
+            docker build -f debug/Dockerfile.variant "${ARGS[@]}" -t "$IMG" debug
+          fi
+          echo "IMG=$IMG" >> "$GITHUB_ENV"
+          docker images
+
+      - name: Run the tests inside the container
+        run: |
+          mkdir -p debug/out
+          docker run --rm \
+            -e VALGRIND_RUN=${{ inputs.valgrind_run && '1' || '0' }} \
+            -v "$PWD/debug/case/foam:/case:ro" \
+            -v "$PWD/debug:/debug:ro" \
+            -v "$PWD/debug/out:/out" \
+            "$IMG" bash /debug/container_tests.sh /case /out
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debug-${{ matrix.variant }}
+          path: debug/out
+          retention-days: 30
+
+  compare:
+    needs: test
+    if: always() && needs.test.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: debug-*
+          path: artifacts
+      - name: Compare variants
+        run: |
+          python3 debug/compare.py artifacts --md comparison.md
+          cat comparison.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparison
+          path: comparison.md

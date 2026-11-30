@@ -1,0 +1,43 @@
+# debug/ - find out why pddtFoam aborts on exit (and test the whole pipeline) automatically
+
+`pddtFoam` finishes its run (`End` in the log) but the process then aborts (glibc "corrupted size" /
+"free(): invalid pointer", a crash in a static destructor inside the OpenFOAM libraries). This folder lets
+GitHub Actions run the same tests on several images and compare the results, so nothing has to be typed on a phone.
+
+## Run it
+GitHub -> **Actions** -> **debug-variants** -> **Run workflow**. Choose variants (comma separated):
+
+| variant | what it is | time |
+|---|---|---|
+| `slim` | your published `ghcr.io/<owner>/ddtfoam:latest` (pulled) | minutes |
+| `dev` | your published `ghcr.io/<owner>/ddtfoam:dev` (pulled) | minutes |
+| `base` | built here from `debug/Dockerfile.variant`, same options as the published images | 1.5-3 h |
+| `nostrip` | like `base` but binaries not stripped (useful backtraces) | 1.5-3 h |
+| `O2` | `-O2` instead of `-O3`, not stripped | 1.5-3 h |
+| `signedchar` | `-fsigned-char` (ARM `char` is unsigned), not stripped | 1.5-3 h |
+| `O0g` | `-O0 -g` (full symbols; large, may exceed runner disk) | 2-4 h |
+
+Start with the default `slim,dev`: if only `slim` crashes, the slim runtime image (missing library, stripping)
+is the cause; if both crash, run `nostrip,O2,signedchar` to find the build option.
+
+## What is tested (inside each container, `container_tests.sh`)
+1. `help_simpleFoam`, `help_pddtFoam`, `help_ddtFoam` - does a trivial program crash on exit?
+2. The real pipeline on a tiny case: `checkMesh`, `pddtFoam_run`, `mapFields`, `ddtFoam_run`
+   (this also checks stage 2, which has not been run yet).
+3. Diagnostics: `malloc_check` (`MALLOC_CHECK_=3`), `gdb_help`/`gdb_run` (backtrace), `valgrind_help`
+   (and `valgrind_run` if ticked).
+
+## Results
+* Each variant uploads an artifact `debug-<variant>`: `results.tsv`, one `.log` per test, `sysinfo.log`
+  (versions, md5 of binaries), `ldd_pddtFoam.txt`, `solver_logs/`.
+* The last job compares all variants: table of exit code / `End` per test, first crash lines, gdb backtraces,
+  first valgrind error, differences in libraries and binaries. It is shown on the run page (summary) and saved as
+  the `comparison` artifact.
+
+## Local use (podman)
+```
+python3 bin/easyddt debug/case
+podman run --rm -v $PWD:/w ghcr.io/rezamarzban/ddtfoam:latest bash /w/debug/container_tests.sh /w/debug/case/foam /w/debug/out/slim
+mkdir -p artifacts && mv debug/out/slim artifacts/debug-slim     # repeat for other images
+python3 debug/compare.py artifacts
+```

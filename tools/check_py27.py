@@ -5,7 +5,8 @@ BAD_CALLS = {"super": "zero-arg super()"}
 BAD_ATTR = {"exist_ok", "isclose", "monotonic_ns", "run", "quote", "removeprefix", "isascii"}
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 bad = 0
-for d, _, fs in os.walk(root):
+for d, dirs, fs in os.walk(root):
+    dirs[:] = [x for x in dirs if x not in ("debug", ".git")]   # debug/ is Python 3 only (CI helpers)
     for f in fs:
         if not f.endswith(".py") and f != "easyddt":
             continue
