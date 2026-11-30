@@ -7,7 +7,18 @@ OUT=${2:-/out}
 mkdir -p "$OUT"
 RES="$OUT/results.tsv"; : > "$RES"
 export USER=root FOAM_SIGFPE=
-source /opt/OpenFOAM/OpenFOAM-2.1.x/etc/bashrc > "$OUT/env_source.log" 2>&1
+BASHRC=""
+for f in /opt/OpenFOAM/OpenFOAM-2.1.x/etc/bashrc /opt/openfoam211/etc/bashrc \
+         /opt/OpenFOAM/OpenFOAM-2.1.1/etc/bashrc $(ls /opt/*/etc/bashrc /opt/*/*/etc/bashrc 2> /dev/null); do
+    if [ -f "$f" ]; then BASHRC=$f; break; fi
+done
+echo "$BASHRC" > "$OUT/bashrc_path.txt"
+if [ -z "$BASHRC" ]; then
+    echo "no OpenFOAM etc/bashrc found under /opt" > "$OUT/error.txt"
+    printf 'environment\t1\tno\tno OpenFOAM bashrc found\n' >> "$RES"
+    exit 0
+fi
+source "$BASHRC" > "$OUT/env_source.log" 2>&1
 set +e
 
 rm -rf /tmp/case /tmp/case2
@@ -28,8 +39,10 @@ run_test() {   # name command...
 
 # ---------------------------------------------------------------- system information
 {
-    uname -a; echo; cat /etc/os-release | head -3; echo
-    command -v g++-4.7 > /dev/null && g++-4.7 --version | head -1
+    uname -a; echo "arch: $(uname -m)"; echo; cat /etc/os-release | head -3; echo
+    echo "bashrc: $BASHRC"
+    for c in g++-4.7 g++; do command -v $c > /dev/null && { $c --version | head -1; break; }; done
+    ldd --version | head -1
     dpkg -l 2> /dev/null | grep -E ' (libc6|libgcc1|libstdc\+\+6|libopenmpi[0-9.]*|openmpi-bin) ' | awk '{print $2, $3}'
     echo; env | grep -E '^(WM_|FOAM_|MPI_)' | sort
     echo; ls -l "$(which pddtFoam)" "$(which ddtFoam)" "$FOAM_LIBBIN/libOpenFOAM.so" 2>&1
@@ -59,6 +72,16 @@ run_test gdb_run          bash -c 'cd /tmp/case2/pddtFoam && gdb -batch -ex run 
 run_test valgrind_help    valgrind --num-callers=30 --error-limit=no pddtFoam -help
 if [ "${VALGRIND_RUN:-0}" = "1" ]; then
     T_LIMIT=3000 run_test valgrind_run bash -c 'cd /tmp/case2/pddtFoam && valgrind --num-callers=30 --error-limit=no pddtFoam'
+fi
+
+
+# ---------------------------------------------------------------- 4. the shipped ddtFoam tutorial (short)
+TUT=$(find / -xdev -maxdepth 8 -type d -name pddtFoam_Tutorial 2> /dev/null | head -n 1)
+echo "$TUT" > "$OUT/tutorial_path.txt"
+if [ -n "$TUT" ]; then
+    rm -rf /tmp/tut && cp -r "$TUT" /tmp/tut
+    T_LIMIT=1500 run_test tutorial_Setup bash -c 'cd /tmp/tut && chmod +x Setup && ./Setup'
+    T_LIMIT=900 run_test tutorial_pddtFoam bash -c 'cd /tmp/tut && sed -i "s/^endTime .*/endTime 5e-06;/; s/^writeInterval .*/writeInterval 5e-06;/" system/controlDict && pddtFoam'
 fi
 
 # keep the solver logs of the real run next to the results

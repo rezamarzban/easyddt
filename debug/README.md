@@ -11,26 +11,35 @@ GitHub -> **Actions** -> **debug-variants** -> **Run workflow**. Choose variants
 |---|---|---|
 | `slim` | your published `ghcr.io/<owner>/ddtfoam:latest` (pulled) | minutes |
 | `dev` | your published `ghcr.io/<owner>/ddtfoam:dev` (pulled) | minutes |
+| `amd64` | the x86 image `rm314159/ddtfoam:latest` (pulled, x86 runner) | minutes |
 | `base` | built here from `debug/Dockerfile.variant`, same options as the published images | 1.5-3 h |
 | `nostrip` | like `base` but binaries not stripped (useful backtraces) | 1.5-3 h |
 | `O2` | `-O2` instead of `-O3`, not stripped | 1.5-3 h |
 | `signedchar` | `-fsigned-char` (ARM `char` is unsigned), not stripped | 1.5-3 h |
 | `O0g` | `-O0 -g` (full symbols; large, may exceed runner disk) | 2-4 h |
 
-Start with the default `slim,dev`: if only `slim` crashes, the slim runtime image (missing library, stripping)
+Architecture comparison: `amd64` pulls the x86 image (input `amd64_image`, default `rm314159/ddtfoam:latest`) and runs
+on an x86 runner. Adding `-amd64` to a build variant (e.g. `base-amd64`) builds the *same recipe* on x86, so you can tell
+"platform problem" (fails only on aarch64) from "problem in the recipe or in ddtFoam" (fails on both).
+
+Start with the default `slim,dev,amd64`: if only `slim` crashes, the slim runtime image (missing library, stripping)
 is the cause; if both crash, run `nostrip,O2,signedchar` to find the build option.
 
 ## What is tested (inside each container, `container_tests.sh`)
 1. `help_simpleFoam`, `help_pddtFoam`, `help_ddtFoam` - does a trivial program crash on exit?
 2. The real pipeline on a tiny case: `checkMesh`, `pddtFoam_run`, `mapFields`, `ddtFoam_run`
    (this also checks stage 2, which has not been run yet).
-3. Diagnostics: `malloc_check` (`MALLOC_CHECK_=3`), `gdb_help`/`gdb_run` (backtrace), `valgrind_help`
+3. The shipped tutorial (`tutorial_Setup`, then `tutorial_pddtFoam` with a tiny `endTime`) when the image contains
+   the ddtFoam sources (the x86 image does; `dev` does; `slim` does not).
+4. Diagnostics: `malloc_check` (`MALLOC_CHECK_=3`), `gdb_help`/`gdb_run` (backtrace), `valgrind_help`
    (and `valgrind_run` if ticked).
 
 ## Results
 * Each variant uploads an artifact `debug-<variant>`: `results.tsv`, one `.log` per test, `sysinfo.log`
   (versions, md5 of binaries), `ldd_pddtFoam.txt`, `solver_logs/`.
-* The last job compares all variants: table of exit code / `End` per test, first crash lines, gdb backtraces,
+* The last job compares all variants: table of exit code / `End` per test (with the architecture of each image),
+  the physics of the identical short run (T, p, combustion progress, flame position and their relative difference
+  between images), first crash lines, gdb backtraces,
   first valgrind error, differences in libraries and binaries. It is shown on the run page (summary) and saved as
   the `comparison` artifact.
 

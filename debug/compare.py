@@ -62,6 +62,42 @@ def diff_lines(a, b):
     return sorted(sa - sb), sorted(sb - sa)
 
 
+def arch_of(path):
+    m = re.search(r"^arch:\s*(\S+)", read(os.path.join(path, "sysinfo.log")), re.M)
+    return m.group(1) if m else "?"
+
+
+NUM = r"([-+]?\d+\.?\d*(?:[eE][-+]?\d+)?)"
+
+
+def last_floats(text, pattern):
+    found = None
+    for m in re.finditer(pattern, text):
+        found = tuple(float(x) for x in m.groups())
+    return found
+
+
+def solver_values(path):
+    """Numbers from the last time step of the real (short) runs, to compare the physics across images."""
+    p, d = read(os.path.join(path, "pddtFoam_run.log")), read(os.path.join(path, "ddtFoam_run.log"))
+    rows = [
+        ("pddtFoam time steps", (float(len(re.findall(r"^Time = ", p, re.M))),)),
+        ("pddtFoam T min, max [K]", last_floats(p, r"T\s+min\.\.\.max\s*=\s*" + NUM + r"\s*\.\.\.\s*" + NUM)),
+        ("pddtFoam p min, max [Pa]", last_floats(p, r"p\s+min\.\.\.max\s*=\s*" + NUM + r"\s*\.\.\.\s*" + NUM)),
+        ("pddtFoam combustion progress [%]", last_floats(p, r"Combustion progress\s*=\s*" + NUM + "%")),
+        ("ddtFoam time steps", (float(len(re.findall(r"^Time = ", d, re.M))),)),
+        ("ddtFoam combustion progress [%]", last_floats(d, r"Combustion progress\s*=\s*" + NUM + "%")),
+        ("ddtFoam flame position x [m]", last_floats(d, r"The flame is at x=\s*" + NUM)),
+    ]
+    return dict(rows)
+
+
+def rel_diff(a, b):
+    if a is None or b is None or len(a) != len(b):
+        return None
+    return max(abs(x - y) / max(abs(x), abs(y), 1e-30) for x, y in zip(a, b))
+
+
 def report(variants):
     names = list(variants)
     data = {v: results(variants[v]) for v in names}
@@ -72,12 +108,26 @@ def report(variants):
                 tests.append(t)
     md = ["# easyddt debug comparison", "",
           "Cell = exit code / whether the log reached `End`. Exit 134 = abort (SIGABRT).", ""]
-    md.append("| test | " + " | ".join(names) + " | |")
+    archs = {v: arch_of(variants[v]) for v in names}
+    md.append("| test | " + " | ".join("%s (%s)" % (v, archs[v]) for v in names) + " | |")
     md.append("|---|" + "---|" * (len(names) + 1))
     for t in tests:
         cells = [cell(data[v][0].get(t)) for v in names]
         flag = "**differs**" if len(set(cells)) > 1 else ""
         md.append("| %s | %s | %s |" % (t, " | ".join(cells), flag))
+
+    vals = {v: solver_values(variants[v]) for v in names}
+    md += ["", "## Same case, last time step (physics check across images)", ""]
+    md.append("| quantity | " + " | ".join(names) + " | max rel. diff vs `%s` |" % names[0])
+    md.append("|---|" + "---|" * (len(names) + 1))
+    for q in vals[names[0]]:
+        cells = []
+        for v in names:
+            x = vals[v].get(q)
+            cells.append("-" if x is None else ", ".join("%.6g" % y for y in x))
+        diffs = [rel_diff(vals[names[0]].get(q), vals[v].get(q)) for v in names[1:]]
+        diffs = [d for d in diffs if d is not None]
+        md.append("| %s | %s | %s |" % (q, " | ".join(cells), "%.2e" % max(diffs) if diffs else "-"))
 
     md += ["", "## First crash line per test", ""]
     for t in tests:
@@ -95,6 +145,10 @@ def report(variants):
             md.append("* `%s` fails in: %s" % (t, ", ".join(v for v, r in zip(names, rcs) if r not in (None, "0"))))
     md.append("* If the `help_*` tests crash too, the abort happens in OpenFOAM's start-up/exit code, "
               "independent of the case. If only `pddtFoam_run` crashes, look at the solver run.")
+    arch_set = sorted(set(archs.values()))
+    if len(arch_set) > 1:
+        md.append("* Architectures compared: %s. A test that fails only on one architecture points at the "
+                  "platform (compiler/ABI/libc); one that fails on all of them is in ddtFoam itself." % ", ".join(arch_set))
     md.append("* A variant that passes where the others fail points at the changed build option "
               "(strip, -O level, signed char) or at the slim runtime image.")
 
