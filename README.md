@@ -67,9 +67,12 @@ cd /work/mycase/foam && ./Allrun               # logs: pddtFoam/log.pddtFoam, dd
 Regenerate with `rm -rf mycase/foam` first; do not rename time directories by hand. For ParaView run
 `foamToVTK` in `foam/ddtFoam`.
 
-Known issue (aarch64 container): `pddtFoam`/`ddtFoam` may abort *after* printing `End` (a crash in a static
-destructor at process exit, inside the OpenFOAM libraries). `Allrun` treats a run as successful when the log
-ends with `End`, prints a note, and continues; a crash before `End` is still reported as a failure.
+Known issue (aarch64 container): `pddtFoam`/`ddtFoam` abort *after* the run, at process exit
+("corrupted size vs. prev_size"). The debug workflow showed this is independent of the image (slim and dev behave
+identically) and of the case (`pddtFoam -help` aborts too; `simpleFoam -help` does not). valgrind reports only
+exit-time errors (a `Foam::word` destroyed twice from `__cxa_finalize`); the run itself has no invalid memory
+accesses. `Allrun` therefore treats a run as successful when the log ends with `End`/`End of run.`, prints a note,
+and continues; a crash before that is still reported as a failure. See `debug/README.md` (Findings).
 
 ## Debugging on GitHub Actions
 `.github/workflows/tests.yml` runs the unit tests on every push. `.github/workflows/debug-variants` (manual) runs the

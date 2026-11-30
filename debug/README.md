@@ -41,3 +41,16 @@ podman run --rm -v $PWD:/w ghcr.io/rezamarzban/ddtfoam:latest bash /w/debug/cont
 mkdir -p artifacts && mv debug/out/slim artifacts/debug-slim     # repeat for other images
 python3 debug/compare.py artifacts
 ```
+
+## Findings (first debug run, `slim` vs `dev`)
+* Both images behave identically: `pddtFoam -help` and `ddtFoam -help` abort (exit 134), `simpleFoam -help` exits 0.
+  So the cause is neither the slim image, `strip`, nor the case; building `nostrip`/`O2`/`signedchar` is unlikely to help.
+* The whole short pipeline works: `checkMesh` and `mapFields` exit 0, `pddtFoam` and `ddtFoam` reach their end
+  (`End` / `End of run.`) and write all time directories; only the process exit aborts.
+* gdb: the abort is in `exit()` -> `_int_free` -> `malloc_consolidate`. valgrind (also over the full run): 105 errors in
+  3 contexts, all the same: an invalid read/write/free of a `std::string` in `Foam::word::~word()` called from
+  `__cxa_finalize` of `libbasicThermophysicalModels.so`; no invalid access happens during the solver run.
+* Likely cause (not verified): ddtFoam links OpenFOAM's `libbasicThermophysicalModels.so` together with its own copies
+  (`libmybasicThermophysicalModels.so`, `libmychemistryModel.so`, `libmyreactionThermophysicalModels.so`), so the same static
+  `word` objects exist more than once and are destroyed twice at exit. This needs changes in ddtFoam's sources to remove.
+* Practical handling: ignore the exit abort when the log ends with `End` (done in `Allrun`).
