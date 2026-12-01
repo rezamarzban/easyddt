@@ -1,27 +1,33 @@
-# x86-64 reference image: Ubuntu 12.04 + the packaged OpenFOAM 2.1.1 (/opt/openfoam211) + ddtFoam built from source.
-# The first part is the Dockerfile that is known to work for OpenFOAM itself; the ddtFoam build is added at the end.
+# x86-64 reference image, taken from the prebuilt image (Ubuntu 12.04 + packaged OpenFOAM 2.1.1 in /opt/openfoam211
+# + ddtFoam already built in ~/OpenFOAM/root-2.1.x/ddtfoam-code).
+# Only the diagnostic tools are added on top; the original build steps are kept below as comments.
 # Used only by .github/workflows/exit-crash-matrix.yml.
-FROM ubuntu:12.04
+FROM rm314159/ddtfoam:latest
 
-# Use the archived repository
+# Ubuntu 12.04 is end-of-life: use the archived repository (harmless if the sources already point there)
 RUN sed -i 's/http:\/\/archive.ubuntu.com/http:\/\/old-releases.ubuntu.com/' /etc/apt/sources.list
-RUN apt-get update
-RUN apt-get install -y wget
-RUN sh -c "wget -O - http://dl.openfoam.org/gpg.key | apt-key add -"
-RUN sh -c "echo deb http://dl.openfoam.org/ubuntu precise main > /etc/apt/sources.list.d/openfoam.list"
-RUN apt-get update
-RUN apt-get install -y openfoam211
 
-# build tools + diagnostics for ddtFoam
+# --- original build steps, not needed any more (everything below comes from the prebuilt image) ---
+#RUN apt-get update
+#RUN apt-get install -y wget
+#RUN sh -c "wget -O - http://dl.openfoam.org/gpg.key | apt-key add -"
+#RUN sh -c "echo deb http://dl.openfoam.org/ubuntu precise main > /etc/apt/sources.list.d/openfoam.list"
+#RUN apt-get update
+#RUN apt-get install -y openfoam211
+
+# build tools + diagnostics (needed by debug/container_tests.sh: gdb, valgrind, nm, c++filt, and a compiler for the fix experiments)
+# "|| true": a dead third-party repository must not stop the update
+RUN apt-get update || true
 RUN apt-get install -y build-essential git ca-certificates binutils gdb valgrind flex bison zlib1g-dev
 
-ENV USER=root
-RUN bash -c "source /opt/openfoam211/etc/bashrc \
-    && mkdir -p \$WM_PROJECT_USER_DIR && cd \$WM_PROJECT_USER_DIR \
-    && git clone --depth 1 https://git.code.sf.net/p/ddtfoam/code ddtfoam-code \
-    && cd ddtfoam-code && (./Allwmake > /opt/ddtfoam-build.log 2>&1; tail -30 /opt/ddtfoam-build.log; \
-         ls \$FOAM_USER_APPBIN | grep -q pddtFoam || (echo DDTFOAM BUILD FAILED; exit 1))"
+#ENV USER=root
+#RUN bash -c "source /opt/openfoam211/etc/bashrc \
+#    && mkdir -p \$WM_PROJECT_USER_DIR && cd \$WM_PROJECT_USER_DIR \
+#    && git clone --depth 1 https://git.code.sf.net/p/ddtfoam/code ddtfoam-code \
+#    && cd ddtfoam-code && (./Allwmake > /opt/ddtfoam-build.log 2>&1; tail -30 /opt/ddtfoam-build.log; \
+#         ls \$FOAM_USER_APPBIN | grep -q pddtFoam || (echo DDTFOAM BUILD FAILED; exit 1))"
 
 # every interactive shell has the OpenFOAM environment
+ENV USER=root
 RUN echo "source /opt/openfoam211/etc/bashrc" >> /etc/bash.bashrc
 CMD ["/bin/bash"]
