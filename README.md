@@ -72,7 +72,7 @@ Known issue (aarch64 container): `pddtFoam`/`ddtFoam` abort *after* the run, at 
 identically) and of the case (`pddtFoam -help` aborts too; `simpleFoam -help` does not). valgrind reports only
 exit-time errors (a `Foam::word` destroyed twice from `__cxa_finalize`); the run itself has no invalid memory
 accesses. `Allrun` therefore treats a run as successful when the log ends with `End`/`End of run.`, prints a note,
-and continues; a crash before that is still reported as a failure. See `debug/README.md` (Findings).
+and continues; a crash before that is still reported as a failure. See `KNOWN_ISSUES.md` (all probable ddtFoam bugs) and `debug/README.md`.
 
 ## Debugging on GitHub Actions
 `.github/workflows/tests.yml` runs the unit tests on every push. `.github/workflows/debug-variants` (manual) runs the

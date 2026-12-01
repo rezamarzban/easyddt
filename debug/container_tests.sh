@@ -88,8 +88,9 @@ run_test ddtFoam_run      bash -c 'cd /tmp/case/ddtFoam && ddtFoam'
 # ---------------------------------------------------------------- 3. diagnostics on a fresh copy
 run_test malloc_check     bash -c 'cd /tmp/case2/pddtFoam && MALLOC_CHECK_=3 pddtFoam'
 
-if ! command -v gdb > /dev/null || ! command -v valgrind > /dev/null; then
-    (apt-get update -qq && apt-get install -y -qq gdb valgrind) > "$OUT/apt_diag.log" 2>&1
+if ! command -v gdb > /dev/null || ! command -v valgrind > /dev/null || ! command -v nm > /dev/null || ! command -v c++filt > /dev/null; then
+    # binutils provides nm and c++filt, needed by the duplicate-symbol test (missing in the slim image)
+    (apt-get update -qq && apt-get install -y -qq gdb valgrind binutils) > "$OUT/apt_diag.log" 2>&1
 fi
 run_test gdb_help         gdb -batch -ex run -ex bt --args pddtFoam -help
 run_test gdb_run          bash -c 'cd /tmp/case2/pddtFoam && gdb -batch -ex run -ex bt --args pddtFoam'
